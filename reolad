@@ -1,0 +1,1604 @@
+-- Urban Reload | Aero Suite
+-- ESP / Aimbot / Silent Aim / ImGui-style menu
+-- Requires a Luau executor with Drawing + hookmetamethod
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UIS = game:GetService("UserInputService")
+local TweenService = game:GetService("TweenService")
+local HttpService = game:GetService("HttpService")
+local LocalPlayer = Players.LocalPlayer
+local Lighting = game:GetService("Lighting")
+
+local cloneref = cloneref or function(o) return o end
+local gethui = gethui or function() return game:GetService("CoreGui") end
+local Camera = workspace.CurrentCamera
+
+if not UIS.TouchEnabled and not _G.UR_Aero_ForceLoad then
+    warn("[UR_Aero] Mobile only build (Android / iOS). Aborted.")
+    do return end
+end
+
+local ACCENT = Color3.fromRGB(0, 163, 255)
+local BG = Color3.fromRGB(15, 16, 20)
+local PANEL = Color3.fromRGB(22, 24, 29)
+local PANEL2 = Color3.fromRGB(31, 34, 41)
+local PANEL3 = Color3.fromRGB(40, 44, 53)
+local TEXT = Color3.fromRGB(236, 240, 247)
+local SUBTEXT = Color3.fromRGB(139, 146, 160)
+local STROKE = Color3.fromRGB(48, 53, 64)
+
+local CONFIG_PATH = "UR_Aero_config.json"
+
+local Config = {
+    Visuals = {
+        enabled = true,
+        box = true, boxColor = Color3.fromRGB(0, 163, 255),
+        boxFill = false, boxFillColor = Color3.fromRGB(0, 120, 200), boxFillTransparency = 0.75,
+        name = true, nameColor = Color3.fromRGB(240, 244, 250),
+        distance = true, distanceColor = Color3.fromRGB(190, 198, 214),
+        health = true,
+        tracer = true, tracerFrom = "Bottom", tracerColor = Color3.fromRGB(0, 163, 255),
+        skeleton = false, skeletonColor = Color3.fromRGB(255, 255, 255),
+        headDot = false, headDotColor = Color3.fromRGB(255, 64, 64),
+        chams = false, chamsColor = Color3.fromRGB(0, 163, 255), chamsOutline = Color3.fromRGB(255, 255, 255), chamsFillTransparency = 0.65,
+        skeletonThickness = 1,
+        chinaHat = false, chinaHatColor = Color3.fromRGB(255, 90, 90),
+        chinaHatSize = 1.2, chinaHatHeight = 1.5, chinaHatSegments = 8, chinaHatRainbow = false,
+        teamCheck = false,
+        maxDistance = 1200,
+        textSize = 14,
+    },
+    Aimbot = {
+        enabled = false, always = true, key = nil, toggle = false,
+        fov = 150, smooth = 8, prediction = 0.12,
+        targetPart = "Head", priority = "FOV",
+        teamCheck = true, wallCheck = false,
+        showFov = true, fovColor = Color3.fromRGB(0, 163, 255),
+    },
+    Silent = {
+        enabled = false, fov = 170, prediction = 0.12,
+        targetPart = "Head", priority = "FOV",
+        teamCheck = true, wallCheck = false, hitChance = 100,
+        remoteAim = false,
+        showFov = false, fovColor = Color3.fromRGB(180, 90, 255),
+    },
+    World = {
+        fog = false, fogColor = Color3.fromRGB(110, 120, 140), fogStart = 0, fogEnd = 1200,
+        blackSky = false, fullbright = false, potato = false,
+    },
+    Settings = { menuKey = Enum.KeyCode.RightShift },
+}
+
+local function deepCopy(t)
+    local o = {}
+    for k, v in pairs(t) do
+        if type(v) == "table" then o[k] = deepCopy(v) else o[k] = v end
+    end
+    return o
+end
+
+local Defaults = deepCopy(Config)
+
+local function serialize(v)
+    local tv = typeof(v)
+    if tv == "Color3" then return { __type = "Color3", r = v.R, g = v.G, b = v.B } end
+    if tv == "EnumItem" then return { __type = "Enum", enum = v.EnumType and v.EnumType.Name, name = v.Name } end
+    if tv == "table" then
+        local o = {}
+        for k, val in pairs(v) do o[k] = serialize(val) end
+        return o
+    end
+    return v
+end
+
+local function deserialize(v)
+    if typeof(v) == "table" then
+        if v.__type == "Color3" then return Color3.new(v.r, v.g, v.b) end
+        if v.__type == "Enum" then
+            local ok, item = pcall(function() return Enum[v.enum][v.name] end)
+            if ok then return item end
+            return nil
+        end
+        local o = {}
+        for k, val in pairs(v) do o[k] = deserialize(val) end
+        return o
+    end
+    return v
+end
+
+local function applyTable(dst, src)
+    for k, v in pairs(src) do
+        if type(dst[k]) == "table" and type(v) == "table" then
+            applyTable(dst[k], v)
+        elseif v ~= nil then
+            dst[k] = v
+        end
+    end
+end
+
+local function loadConfig()
+    if isfile and readfile then
+        local ok, data = pcall(function()
+            if not isfile(CONFIG_PATH) then return nil end
+            return HttpService:JSONDecode(readfile(CONFIG_PATH))
+        end)
+        if ok and data then
+            local ok2, decoded = pcall(deserialize, data)
+            if ok2 and type(decoded) == "table" then applyTable(Config, decoded) end
+        end
+    end
+end
+
+local function saveConfig()
+    if writefile then
+        local ok = pcall(function()
+            writefile(CONFIG_PATH, HttpService:JSONEncode(serialize(Config)))
+        end)
+        return ok
+    end
+    return false
+end
+
+loadConfig()
+
+local origLighting = {
+    FogStart = Lighting.FogStart, FogEnd = Lighting.FogEnd, FogColor = Lighting.FogColor,
+    ClockTime = Lighting.ClockTime, Brightness = Lighting.Brightness,
+    Ambient = Lighting.Ambient, OutdoorAmbient = Lighting.OutdoorAmbient,
+    GlobalShadows = Lighting.GlobalShadows,
+    EnvironmentDiffuseScale = Lighting.EnvironmentDiffuseScale,
+    EnvironmentSpecularScale = Lighting.EnvironmentSpecularScale,
+    ExposureCompensation = Lighting.ExposureCompensation,
+}
+
+local origSky, origSkyProps, skyCreated = nil, nil, nil
+local effectOrig = {}
+local origQuality = nil
+local okSky, foundSky = pcall(function() return Lighting:FindFirstChildOfClass("Sky") end)
+if okSky and foundSky then
+    origSky = foundSky
+    origSkyProps = {
+        SkyboxBk = foundSky.SkyboxBk, SkyboxDn = foundSky.SkyboxDn, SkyboxFt = foundSky.SkyboxFt,
+        SkyboxLf = foundSky.SkyboxLf, SkyboxRt = foundSky.SkyboxRt, SkyboxUp = foundSky.SkyboxUp,
+        StarCount = foundSky.StarCount, CelestialBodiesShown = foundSky.CelestialBodiesShown,
+        SunAngularSize = foundSky.SunAngularSize, MoonAngularSize = foundSky.MoonAngularSize,
+    }
+end
+pcall(function() origQuality = settings().Rendering.QualityLevel end)
+
+local worldApplied = { fog = false, sky = false, bright = false, potato = false }
+
+local function restoreLighting()
+    for k, v in pairs(origLighting) do
+        pcall(function() Lighting[k] = v end)
+    end
+    for eff, data in pairs(effectOrig) do
+        if eff and eff.Parent then
+            pcall(function()
+                if data.Enabled ~= nil then eff.Enabled = data.Enabled end
+                if data.Density ~= nil then eff.Density = data.Density end
+            end)
+        end
+    end
+    effectOrig = {}
+    if skyCreated then
+        pcall(function() skyCreated:Destroy() end)
+        skyCreated = nil
+    end
+    if origSky and origSkyProps then
+        pcall(function()
+            for k, v in pairs(origSkyProps) do origSky[k] = v end
+        end)
+    end
+    if origQuality ~= nil then
+        pcall(function() settings().Rendering.QualityLevel = origQuality end)
+    end
+end
+
+local function applyPotato()
+    local okChildren, children = pcall(function() return Lighting:GetChildren() end)
+    if okChildren then
+        for _, eff in ipairs(children) do
+            local cls = eff.ClassName
+            if cls == "BloomEffect" or cls == "BlurEffect" or cls == "ColorCorrectionEffect"
+                or cls == "DepthOfFieldEffect" or cls == "SunRaysEffect" then
+                effectOrig[eff] = { Enabled = eff.Enabled }
+                pcall(function() eff.Enabled = false end)
+            elseif cls == "Atmosphere" then
+                effectOrig[eff] = { Density = eff.Density }
+                pcall(function() eff.Density = 0 end)
+            end
+        end
+    end
+    pcall(function()
+        Lighting.GlobalShadows = false
+        Lighting.ShadowSoftness = 0
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
+    end)
+    pcall(function() settings().Rendering.QualityLevel = 1 end)
+end
+
+local function applyFullbright()
+    pcall(function()
+        Lighting.Brightness = 3
+        Lighting.Ambient = Color3.fromRGB(255, 255, 255)
+        Lighting.OutdoorAmbient = Color3.fromRGB(255, 255, 255)
+        Lighting.GlobalShadows = false
+        Lighting.EnvironmentDiffuseScale = 1
+        Lighting.EnvironmentSpecularScale = 1
+        Lighting.ExposureCompensation = 0
+    end)
+end
+
+local function applyBlackSky()
+    local sky = nil
+    local okFind, found = pcall(function() return Lighting:FindFirstChildOfClass("Sky") end)
+    if okFind then sky = found end
+    if not sky then
+        local okNew, created = pcall(function()
+            local s = Instance.new("Sky")
+            s.Parent = Lighting
+            return s
+        end)
+        if okNew then
+            sky = created
+            skyCreated = created
+        end
+    end
+    if sky then
+        pcall(function()
+            sky.SkyboxBk = "rbxassetid://0"
+            sky.SkyboxDn = "rbxassetid://0"
+            sky.SkyboxFt = "rbxassetid://0"
+            sky.SkyboxLf = "rbxassetid://0"
+            sky.SkyboxRt = "rbxassetid://0"
+            sky.SkyboxUp = "rbxassetid://0"
+            sky.StarCount = 0
+            sky.CelestialBodiesShown = false
+            sky.SunAngularSize = 0
+            sky.MoonAngularSize = 0
+        end)
+    end
+    pcall(function()
+        Lighting.ClockTime = 0
+        Lighting.Brightness = 0
+        Lighting.Ambient = Color3.new(0, 0, 0)
+        Lighting.OutdoorAmbient = Color3.new(0, 0, 0)
+        Lighting.EnvironmentDiffuseScale = 0
+        Lighting.EnvironmentSpecularScale = 0
+        Lighting.ExposureCompensation = -1
+    end)
+end
+
+local function updateWorld()
+    local W = Config.World
+    if W.fog ~= worldApplied.fog or W.blackSky ~= worldApplied.sky
+        or W.fullbright ~= worldApplied.bright or W.potato ~= worldApplied.potato then
+        worldApplied.fog = W.fog
+        worldApplied.sky = W.blackSky
+        worldApplied.bright = W.fullbright
+        worldApplied.potato = W.potato
+        restoreLighting()
+        if W.potato then applyPotato() end
+        if W.fullbright then applyFullbright() end
+        if W.blackSky then applyBlackSky() end
+    end
+    if W.fog then
+        pcall(function()
+            Lighting.FogStart = W.fogStart
+            Lighting.FogEnd = W.fogEnd
+            Lighting.FogColor = W.fogColor
+        end)
+    end
+end
+
+local held = {}
+local aimToggled = false
+local keybindCapture = nil
+local captureTime = 0
+local activeSlider = nil
+local menuVisible = true
+local menuGui, hudGui, menuFrame
+local uiConns = {}
+local esps = {}
+local renderConn, cameraConn
+
+local function create(class, props)
+    local o = Instance.new(class)
+    for k, v in pairs(props or {}) do
+        if k ~= "Parent" then o[k] = v end
+    end
+    if props and props.Parent then o.Parent = props.Parent end
+    return o
+end
+
+local function track(c)
+    table.insert(uiConns, c)
+    return c
+end
+
+local function makeGui(name)
+    local g = Instance.new("ScreenGui")
+    g.Name = name
+    g.ResetOnSpawn = false
+    g.IgnoreGuiInset = true
+    g.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    g.DisplayOrder = 999
+    local ok = pcall(function() g.Parent = gethui() end)
+    if not ok or not g.Parent then
+        g.Parent = LocalPlayer:WaitForChild("PlayerGui")
+    end
+    return g
+end
+
+local function addCorner(parent, radius)
+    return create("UICorner", { Parent = parent, CornerRadius = UDim.new(0, radius or 6) })
+end
+
+local function addStroke(parent, color, thickness)
+    return create("UIStroke", { Parent = parent, Color = color or STROKE, Thickness = thickness or 1 })
+end
+
+local function keyName(k)
+    if k == nil then return "None" end
+    if typeof(k) == "EnumItem" then return k.Name end
+    return "?"
+end
+
+local function matchesInput(input, key)
+    if key == nil then return false end
+    if typeof(key) == "EnumItem" then
+        if key.EnumType == Enum.KeyCode then return input.KeyCode == key end
+        if key.EnumType == Enum.UserInputType then return input.UserInputType == key end
+    end
+    return false
+end
+
+local function isSameTeam(plr)
+    local team = LocalPlayer.Team
+    return team ~= nil and plr.Team == team
+end
+
+local function w2s(pos)
+    local cam = workspace.CurrentCamera
+    if not cam then return Vector2.zero, false end
+    local v = cam:WorldToViewportPoint(pos)
+    if v.Z <= 0 then return Vector2.zero, false end
+    return Vector2.new(v.X, v.Y), true
+end
+
+local internalRay = false
+local function isVisible(part, char)
+    local cam = workspace.CurrentCamera
+    if not cam then return true end
+    local params = RaycastParams.new()
+    local ok = pcall(function() params.FilterType = Enum.RaycastFilterType.Exclude end)
+    if not ok then
+        pcall(function() params.FilterType = Enum.RaycastFilterType.Blacklist end)
+    end
+    local ignore = {}
+    if LocalPlayer.Character then table.insert(ignore, LocalPlayer.Character) end
+    if char and char ~= LocalPlayer.Character then table.insert(ignore, char) end
+    params.FilterDescendantsInstances = ignore
+    local origin = cam.CFrame.Position
+    internalRay = true
+    local result = workspace:Raycast(origin, part.Position - origin, params)
+    internalRay = false
+    return result == nil
+end
+
+local function getTarget(fov, teamCheck, wallCheck, priority, partName)
+    local cam = workspace.CurrentCamera
+    if not cam then return nil end
+    local center = cam.ViewportSize * 0.5
+    local best, bestScore
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LocalPlayer then
+            local char = plr.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            if char and hum and hum.Health > 0 then
+                if not (teamCheck and isSameTeam(plr)) then
+                    local part = char:FindFirstChild(partName)
+                        or char:FindFirstChild("Head")
+                        or char:FindFirstChild("HumanoidRootPart")
+                    if part and part:IsA("BasePart") then
+                        local sp, ok = w2s(part.Position)
+                        if ok then
+                            local dist = (sp - center).Magnitude
+                            if dist <= fov then
+                                if (not wallCheck) or isVisible(part, char) then
+                                    local score
+                                    if priority == "FOV" then
+                                        score = dist
+                                    elseif priority == "Health" then
+                                        score = hum.Health
+                                    else
+                                        score = (part.Position - cam.CFrame.Position).Magnitude
+                                    end
+                                    if not best or score < bestScore then
+                                        best = part
+                                        bestScore = score
+                                    end
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function aimActive()
+    local A = Config.Aimbot
+    if not A.enabled then return false end
+    local char = LocalPlayer.Character
+    local hum = char and char:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return false end
+    if A.always then return true end
+    if A.key == nil then return true end
+    if A.toggle then return aimToggled end
+    return held[A.key] == true
+end
+
+local function updateAimbot(dt)
+    if not aimActive() then return end
+    local A = Config.Aimbot
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local part = getTarget(A.fov, A.teamCheck, A.wallCheck, A.priority, A.targetPart)
+    if not part then return end
+    local origin = cam.CFrame.Position
+    local vel = part.AssemblyLinearVelocity
+    local target = part.Position + vel * A.prediction
+    local desired = CFrame.lookAt(origin, target)
+    local alpha = math.clamp(dt * A.smooth, 0, 1)
+    cam.CFrame = cam.CFrame:Lerp(desired, alpha)
+end
+
+local silentTarget = nil
+local function updateSilent()
+    local S = Config.Silent
+    if not S.enabled then
+        silentTarget = nil
+        return
+    end
+    silentTarget = getTarget(S.fov, S.teamCheck, S.wallCheck, S.priority, S.targetPart)
+end
+
+local function silentDir(origin, magnitude)
+    if not silentTarget or not silentTarget.Parent then return nil end
+    local vel = silentTarget.AssemblyLinearVelocity
+    local tp = silentTarget.Position + vel * Config.Silent.prediction
+    local d = tp - origin
+    if d.Magnitude < 0.001 then return nil end
+    return d.Unit * magnitude
+end
+
+local oldNamecall
+if hookmetamethod and getnamecallmethod then
+    pcall(function()
+        oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+            local method = getnamecallmethod()
+            local args = table.pack(...)
+            local S = Config.Silent
+            if internalRay or not S.enabled or not silentTarget or not silentTarget.Parent then
+                return oldNamecall(self, ...)
+            end
+            if math.random(1, 100) > S.hitChance then
+                return oldNamecall(self, ...)
+            end
+            local cam = workspace.CurrentCamera
+            local camPos = cam and cam.CFrame.Position or Vector3.zero
+            if method == "Raycast" and self == workspace then
+                local origin, dir = args[1], args[2]
+                if typeof(origin) == "Vector3" and typeof(dir) == "Vector3"
+                    and (origin - camPos).Magnitude < 20 then
+                    local nd = silentDir(origin, dir.Magnitude)
+                    if nd then
+                        args[2] = nd
+                        return oldNamecall(self, table.unpack(args, 1, args.n))
+                    end
+                end
+            elseif method == "FindPartOnRay" or method == "FindPartOnRayWithIgnoreList" or method == "FindPartOnRayWithWhitelist" then
+                local ray = args[1]
+                if typeof(ray) == "Ray" then
+                    local nd = silentDir(ray.Origin, ray.Direction.Magnitude)
+                    if nd then
+                        args[1] = Ray.new(ray.Origin, nd)
+                        return oldNamecall(self, table.unpack(args, 1, args.n))
+                    end
+                end
+            elseif S.remoteAim and (method == "FireServer" or method == "InvokeServer") then
+                local tp = silentTarget.Position
+                local vel = silentTarget.AssemblyLinearVelocity
+                local aimPoint = tp + vel * S.prediction
+                local changed = false
+                local limit = math.min(args.n, 5)
+                for i = 1, limit do
+                    local v = args[i]
+                    local tv = typeof(v)
+                    if tv == "CFrame" and (v.Position - camPos).Magnitude < 30 then
+                        args[i] = CFrame.lookAt(v.Position, aimPoint)
+                        changed = true
+                    elseif tv == "Vector3" and v.Magnitude > 0.5 and v.Magnitude < 90 then
+                        local nd = silentDir(camPos, v.Magnitude)
+                        if nd then
+                            args[i] = nd
+                            changed = true
+                        end
+                    end
+                end
+                if changed then
+                    return oldNamecall(self, table.unpack(args, 1, args.n))
+                end
+            end
+            return oldNamecall(self, ...)
+        end)
+    end)
+end
+
+local newDrawing
+if Drawing then
+    newDrawing = function(kind)
+        local ok, d = pcall(function() return Drawing.new(kind) end)
+        if ok and d then return d end
+        return nil
+    end
+else
+    newDrawing = function() return nil end
+end
+
+local SKEL_R15 = {
+    { "Head", "UpperTorso" }, { "UpperTorso", "LowerTorso" },
+    { "UpperTorso", "LeftUpperArm" }, { "LeftUpperArm", "LeftLowerArm" }, { "LeftLowerArm", "LeftHand" },
+    { "UpperTorso", "RightUpperArm" }, { "RightUpperArm", "RightLowerArm" }, { "RightLowerArm", "RightHand" },
+    { "LowerTorso", "LeftUpperLeg" }, { "LeftUpperLeg", "LeftLowerLeg" }, { "LeftLowerLeg", "LeftFoot" },
+    { "LowerTorso", "RightUpperLeg" }, { "RightUpperLeg", "RightLowerLeg" }, { "RightLowerLeg", "RightFoot" },
+}
+local SKEL_R6 = {
+    { "Head", "Torso" },
+    { "Torso", "Left Arm" }, { "Torso", "Right Arm" },
+    { "Torso", "Left Leg" }, { "Torso", "Right Leg" },
+}
+
+local function ensureESP(plr)
+    local e = esps[plr]
+    if e then return e end
+    e = {}
+    e.box = newDrawing("Square")
+    e.fill = newDrawing("Square")
+    e.hbBg = newDrawing("Square")
+    e.hbFill = newDrawing("Square")
+    e.nameText = newDrawing("Text")
+    e.distText = newDrawing("Text")
+    e.tracer = newDrawing("Line")
+    if not e.box then return nil end
+    if e.box then
+        e.box.Filled = false
+    end
+    if e.fill then
+        e.fill.Filled = true
+        e.fill.Thickness = 0
+    end
+    if e.hbBg then e.hbBg.Filled = true end
+    if e.hbFill then e.hbFill.Filled = true end
+    if e.nameText then
+        e.nameText.Center = true
+        e.nameText.Outline = true
+        e.nameText.Font = 2
+    end
+    if e.distText then
+        e.distText.Center = true
+        e.distText.Outline = true
+        e.distText.Font = 2
+    end
+    esps[plr] = e
+    return e
+end
+
+local function ensureHat(e, segments)
+    if e.hat and e.hatSegments == segments then return e.hat end
+    if e.hat then
+        for _, l in ipairs(e.hat) do pcall(function() l:Remove() end) end
+    end
+    e.hat = {}
+    e.hatSegments = segments
+    for i = 1, segments * 2 do
+        local l = newDrawing("Line")
+        if l then
+            l.Thickness = 1
+            table.insert(e.hat, l)
+        end
+    end
+    return e.hat
+end
+
+local function hideESP(e)
+    if not e then return end
+    for _, k in ipairs({ "box", "fill", "hbBg", "hbFill", "nameText", "distText", "tracer" }) do
+        if e[k] then e[k].Visible = false end
+    end
+    if e.skel then
+        for _, l in ipairs(e.skel) do l.Visible = false end
+    end
+    if e.hat then
+        for _, l in ipairs(e.hat) do l.Visible = false end
+    end
+    if e.headDot then e.headDot.Visible = false end
+    if e.highlight then
+        pcall(function() e.highlight:Destroy() end)
+        e.highlight = nil
+    end
+end
+
+local function destroyESP(e)
+    if not e then return end
+    for k, o in pairs(e) do
+        if k == "skel" or k == "hat" then
+            for _, l in ipairs(o) do pcall(function() l:Remove() end) end
+        elseif k == "highlight" then
+            if o then pcall(function() o:Destroy() end) end
+        else
+            pcall(function()
+                if o and o.Remove then o:Remove() end
+            end)
+        end
+    end
+end
+
+local function drawESP(e, char, hum, plr, dist)
+    local V = Config.Visuals
+    local cf, size = char:GetBoundingBox()
+    local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+    local any = false
+    for ix = -1, 1, 2 do
+        for iy = -1, 1, 2 do
+            for iz = -1, 1, 2 do
+                local p = (cf * CFrame.new(size.X * 0.5 * ix, size.Y * 0.5 * iy, size.Z * 0.5 * iz)).Position
+                local sp, ok = w2s(p)
+                if ok then
+                    minX = math.min(minX, sp.X)
+                    maxX = math.max(maxX, sp.X)
+                    minY = math.min(minY, sp.Y)
+                    maxY = math.max(maxY, sp.Y)
+                    any = true
+                end
+            end
+        end
+    end
+    if not any then
+        hideESP(e)
+        return
+    end
+    local w, h = maxX - minX, maxY - minY
+    if w < 1 or h < 1 then hideESP(e) return end
+    local cx = (minX + maxX) * 0.5
+
+    if V.box and e.box then
+        e.box.Position = Vector2.new(minX, minY)
+        e.box.Size = Vector2.new(w, h)
+        e.box.Color = V.boxColor
+        e.box.Thickness = 1
+        e.box.Visible = true
+    elseif e.box then
+        e.box.Visible = false
+    end
+
+    if V.boxFill and e.fill then
+        e.fill.Position = Vector2.new(minX, minY)
+        e.fill.Size = Vector2.new(w, h)
+        e.fill.Color = V.boxFillColor
+        e.fill.Transparency = V.boxFillTransparency
+        e.fill.Visible = true
+    elseif e.fill then
+        e.fill.Visible = false
+    end
+
+    if V.health and e.hbBg and e.hbFill then
+        local frac = math.clamp(hum.Health / math.max(hum.MaxHealth, 1), 0, 1)
+        local bx = minX - 6
+        e.hbBg.Position = Vector2.new(bx, minY)
+        e.hbBg.Size = Vector2.new(3, h)
+        e.hbBg.Color = Color3.fromRGB(0, 0, 0)
+        e.hbBg.Transparency = 0.35
+        e.hbBg.Visible = true
+        local fh = h * frac
+        e.hbFill.Position = Vector2.new(bx, maxY - fh)
+        e.hbFill.Size = Vector2.new(3, fh)
+        e.hbFill.Color = Color3.fromRGB(255, 60, 60):Lerp(Color3.fromRGB(60, 220, 90), frac)
+        e.hbFill.Visible = true
+    else
+        if e.hbBg then e.hbBg.Visible = false end
+        if e.hbFill then e.hbFill.Visible = false end
+    end
+
+    if V.name and e.nameText then
+        e.nameText.Text = plr.Name
+        e.nameText.Position = Vector2.new(cx, minY - 14)
+        e.nameText.Size = V.textSize
+        e.nameText.Color = V.nameColor
+        e.nameText.Visible = true
+    elseif e.nameText then
+        e.nameText.Visible = false
+    end
+
+    if V.distance and e.distText then
+        e.distText.Text = string.format("[%d]", math.floor(dist))
+        e.distText.Position = Vector2.new(cx, maxY + 2)
+        e.distText.Size = math.max(V.textSize - 2, 10)
+        e.distText.Color = V.distanceColor
+        e.distText.Visible = true
+    elseif e.distText then
+        e.distText.Visible = false
+    end
+
+    if V.tracer and e.tracer then
+        local vp = workspace.CurrentCamera.ViewportSize
+        local from
+        if V.tracerFrom == "Center" then
+            from = vp * 0.5
+        elseif V.tracerFrom == "Mouse" then
+            from = UIS:GetMouseLocation()
+        else
+            from = Vector2.new(vp.X * 0.5, vp.Y)
+        end
+        e.tracer.From = from
+        e.tracer.To = Vector2.new(cx, maxY)
+        e.tracer.Color = V.tracerColor
+        e.tracer.Thickness = 1
+        e.tracer.Visible = true
+    elseif e.tracer then
+        e.tracer.Visible = false
+    end
+
+    if V.skeleton then
+        if not e.skel then
+            e.skel = {}
+            for i = 1, #SKEL_R15 do
+                local l = newDrawing("Line")
+                if l then
+                    l.Thickness = 1
+                    e.skel[i] = l
+                end
+            end
+        end
+        local pairsList = char:FindFirstChild("UpperTorso") and SKEL_R15 or SKEL_R6
+        for i, line in ipairs(e.skel) do
+            local pr = pairsList[i]
+            if pr then
+                local a = char:FindFirstChild(pr[1])
+                local b = char:FindFirstChild(pr[2])
+                if a and b and a:IsA("BasePart") and b:IsA("BasePart") then
+                    local p1, ok1 = w2s(a.Position)
+                    local p2, ok2 = w2s(b.Position)
+                    if ok1 and ok2 then
+                        line.From = p1
+                        line.To = p2
+                        line.Color = V.skeletonColor
+                        line.Thickness = V.skeletonThickness or 1
+                        line.Visible = true
+                    else
+                        line.Visible = false
+                    end
+                else
+                    line.Visible = false
+                end
+            else
+                line.Visible = false
+            end
+        end
+    elseif e.skel then
+        for _, l in ipairs(e.skel) do l.Visible = false end
+    end
+
+    if V.headDot then
+        local head = char:FindFirstChild("Head")
+        if head then
+            if not e.headDot then
+                e.headDot = newDrawing("Circle")
+                if e.headDot then
+                    e.headDot.Filled = true
+                    e.headDot.Thickness = 1
+                end
+            end
+            local sp, ok = w2s(head.Position)
+            if e.headDot and ok then
+                e.headDot.Position = sp
+                e.headDot.Radius = 4
+                e.headDot.Color = V.headDotColor
+                e.headDot.Visible = true
+            elseif e.headDot then
+                e.headDot.Visible = false
+            end
+        elseif e.headDot then
+            e.headDot.Visible = false
+        end
+    elseif e.headDot then
+        e.headDot.Visible = false
+    end
+
+    if V.chinaHat then
+        local head = char:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then
+            local segs = math.clamp(math.floor(V.chinaHatSegments), 3, 16)
+            local lines = ensureHat(e, segs)
+            local rim = head.Position + Vector3.new(0, 0.9, 0)
+            local apexPos = rim + Vector3.new(0, V.chinaHatHeight, 0)
+            local apex, apexOk = w2s(apexPos)
+            local pts = {}
+            for i = 0, segs - 1 do
+                local ang = (i / segs) * math.pi * 2
+                local wp = rim + Vector3.new(math.cos(ang) * V.chinaHatSize, 0, math.sin(ang) * V.chinaHatSize)
+                local sp, ok = w2s(wp)
+                pts[i] = { sp, ok }
+            end
+            local col = V.chinaHatRainbow
+                and Color3.fromHSV((os.clock() * 0.25) % 1, 0.85, 1)
+                or V.chinaHatColor
+            local idx = 1
+            for i = 0, segs - 1 do
+                local l = lines[idx]
+                idx = idx + 1
+                if l then
+                    local p, ok = pts[i][1], pts[i][2]
+                    if apexOk and ok then
+                        l.From = apex
+                        l.To = p
+                        l.Color = col
+                        l.Visible = true
+                    else
+                        l.Visible = false
+                    end
+                end
+            end
+            for i = 0, segs - 1 do
+                local l = lines[idx]
+                idx = idx + 1
+                if l then
+                    local p1, ok1 = pts[i][1], pts[i][2]
+                    local p2, ok2 = pts[(i + 1) % segs][1], pts[(i + 1) % segs][2]
+                    if ok1 and ok2 then
+                        l.From = p1
+                        l.To = p2
+                        l.Color = col
+                        l.Visible = true
+                    else
+                        l.Visible = false
+                    end
+                end
+            end
+        elseif e.hat then
+            for _, l in ipairs(e.hat) do l.Visible = false end
+        end
+    elseif e.hat then
+        for _, l in ipairs(e.hat) do l.Visible = false end
+    end
+
+    if V.chams then
+        if not e.highlight or e.highlight.Parent ~= char then
+            if e.highlight then pcall(function() e.highlight:Destroy() end) end
+            local h = Instance.new("Highlight")
+            h.Name = "UR_Aero_Chams"
+            h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+            h.Parent = char
+            e.highlight = h
+        end
+        e.highlight.FillColor = V.chamsColor
+        e.highlight.OutlineColor = V.chamsOutline
+        e.highlight.FillTransparency = V.chamsFillTransparency
+        e.highlight.OutlineTransparency = 0
+    elseif e.highlight then
+        pcall(function() e.highlight:Destroy() end)
+        e.highlight = nil
+    end
+end
+
+local aimCircle = newDrawing("Circle")
+local silentCircle = newDrawing("Circle")
+if aimCircle then
+    aimCircle.Filled = false
+    aimCircle.Thickness = 1
+end
+if silentCircle then
+    silentCircle.Filled = false
+    silentCircle.Thickness = 1
+end
+
+local function updateESP()
+    local V = Config.Visuals
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr == LocalPlayer then
+            local e = esps[plr]
+            if e then hideESP(e) end
+        else
+            local char = plr.Character
+            local hum = char and char:FindFirstChildOfClass("Humanoid")
+            local e = esps[plr]
+            if char and hum and hum.Health > 0 then
+                if not e then e = ensureESP(plr) end
+                if e then
+                    local hrp = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso")
+                    local dist = 0
+                    if hrp and hrp:IsA("BasePart") then
+                        dist = (hrp.Position - cam.CFrame.Position).Magnitude
+                    end
+                    if (not V.enabled)
+                        or (V.teamCheck and isSameTeam(plr))
+                        or dist > V.maxDistance then
+                        hideESP(e)
+                    else
+                        drawESP(e, char, hum, plr, dist)
+                    end
+                end
+            else
+                hideESP(e)
+            end
+        end
+    end
+end
+
+local function updateFovCircles()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local center = cam.ViewportSize * 0.5
+    if aimCircle then
+        local A = Config.Aimbot
+        if A.showFov and A.enabled then
+            aimCircle.Position = center
+            aimCircle.Radius = A.fov
+            aimCircle.Color = A.fovColor
+            aimCircle.Visible = true
+        else
+            aimCircle.Visible = false
+        end
+    end
+    if silentCircle then
+        local S = Config.Silent
+        if S.showFov and S.enabled then
+            silentCircle.Position = center
+            silentCircle.Radius = S.fov
+            silentCircle.Color = S.fovColor
+            silentCircle.Visible = true
+        else
+            silentCircle.Visible = false
+        end
+    end
+end
+
+local function makeSection(parent, text)
+    local row = create("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Parent = parent })
+    create("Frame", {
+        Size = UDim2.fromOffset(3, 14), Position = UDim2.new(0, 0, 0.5, -7),
+        BackgroundColor3 = ACCENT, BorderSizePixel = 0, Parent = row,
+    })
+    create("TextLabel", {
+        Size = UDim2.new(1, -10, 1, 0), Position = UDim2.new(0, 10, 0, 0),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
+        TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Left,
+        Text = string.upper(text), Parent = row,
+    })
+    return row
+end
+
+local function makeToggle(parent, label, get, set)
+    local row = create("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Parent = parent })
+    create("TextLabel", {
+        Size = UDim2.new(1, -58, 1, 0), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = label, Parent = row,
+    })
+    local sw = create("TextButton", {
+        Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.fromOffset(36, 18), BackgroundColor3 = PANEL3, BorderSizePixel = 0,
+        Text = "", AutoButtonColor = false,
+    })
+    addCorner(sw, 9)
+    local knob = create("Frame", {
+        Parent = sw, AnchorPoint = Vector2.new(0, 0.5), Position = UDim2.new(0, 2, 0.5, 0),
+        Size = UDim2.fromOffset(14, 14), BackgroundColor3 = Color3.fromRGB(170, 176, 188), BorderSizePixel = 0,
+    })
+    addCorner(knob, 7)
+    local function refresh()
+        local on = get() and true or false
+        TweenService:Create(sw, TweenInfo.new(0.12), {
+            BackgroundColor3 = on and ACCENT or PANEL3,
+        }):Play()
+        TweenService:Create(knob, TweenInfo.new(0.12), {
+            Position = on and UDim2.new(1, -16, 0.5, 0) or UDim2.new(0, 2, 0.5, 0),
+            BackgroundColor3 = on and Color3.new(1, 1, 1) or Color3.fromRGB(170, 176, 188),
+        }):Play()
+    end
+    sw.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            set(not get())
+            refresh()
+        end
+    end)
+    refresh()
+    return row
+end
+
+local function makeSlider(parent, label, min, max, get, set, decimals, rowHeight)
+    decimals = decimals or 0
+    rowHeight = rowHeight or 36
+    local row = create("Frame", { Size = UDim2.new(1, 0, 0, rowHeight), BackgroundTransparency = 1, Parent = parent })
+    create("TextLabel", {
+        Size = UDim2.new(1, -60, 0, 16), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = label, Parent = row,
+    })
+    local valLabel = create("TextLabel", {
+        Size = UDim2.fromOffset(60, 16), Position = UDim2.new(1, -60, 0, 0), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium, TextSize = 12, TextColor3 = SUBTEXT,
+        TextXAlignment = Enum.TextXAlignment.Right, Text = "", Parent = row,
+    })
+    local trackBtn = create("TextButton", {
+        Parent = row, BackgroundTransparency = 1, Text = "", AutoButtonColor = false,
+        Size = UDim2.new(1, 0, 0, 12), Position = UDim2.new(0, 0, 0, rowHeight - 14),
+    })
+    create("Frame", {
+        Parent = trackBtn, BackgroundColor3 = PANEL3, BorderSizePixel = 0,
+        Size = UDim2.new(1, 0, 0, 3), Position = UDim2.new(0, 0, 0.5, -1.5),
+    })
+    local fill = create("Frame", {
+        Parent = trackBtn, BackgroundColor3 = ACCENT, BorderSizePixel = 0,
+        Size = UDim2.new(0, 0, 0, 3), Position = UDim2.new(0, 0, 0.5, -1.5),
+    })
+    local knob = create("Frame", {
+        Parent = trackBtn, BackgroundColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+        Size = UDim2.fromOffset(10, 10), AnchorPoint = Vector2.new(0.5, 0.5), Position = UDim2.new(0, 0, 0.5, 0),
+    })
+    addCorner(knob, 5)
+    local function refresh()
+        local v = get()
+        local a = math.clamp((v - min) / (max - min), 0, 1)
+        fill.Size = UDim2.new(a, 0, 0, 3)
+        knob.Position = UDim2.new(a, 0, 0.5, 0)
+        valLabel.Text = string.format("%." .. decimals .. "f", v)
+    end
+    local function updateFromX(x)
+        local rel = (x - trackBtn.AbsolutePosition.X) / math.max(trackBtn.AbsoluteSize.X, 1)
+        rel = math.clamp(rel, 0, 1)
+        local raw = min + (max - min) * rel
+        local v
+        if decimals <= 0 then
+            v = math.floor(raw + 0.5)
+        else
+            local m = 10 ^ decimals
+            v = math.floor(raw * m + 0.5) / m
+        end
+        set(v)
+        refresh()
+    end
+    trackBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            activeSlider = updateFromX
+            updateFromX(input.Position.X)
+        end
+    end)
+    refresh()
+    return row
+end
+
+local function makeDropdown(parent, label, options, get, set)
+    local row = create("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Parent = parent })
+    create("TextLabel", {
+        Size = UDim2.new(1, -130, 1, 0), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = label, Parent = row,
+    })
+    local btn = create("TextButton", {
+        Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.fromOffset(120, 22), BackgroundColor3 = PANEL2, BorderSizePixel = 0,
+        Text = tostring(get()), TextColor3 = TEXT, Font = Enum.Font.GothamMedium,
+        TextSize = 12, AutoButtonColor = false,
+    })
+    addCorner(btn, 5)
+    addStroke(btn, STROKE, 1)
+    local function advance(dir)
+        local idx = 1
+        for i, opt in ipairs(options) do
+            if tostring(opt) == tostring(get()) then idx = i break end
+            end
+        idx = ((idx - 1 + dir) % #options) + 1
+        set(options[idx])
+        btn.Text = tostring(options[idx])
+    end
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            advance(1)
+        end
+    end)
+    btn.MouseButton2Click:Connect(function() advance(-1) end)
+    return row
+end
+
+local function makeColorPicker(parent, label, get, set)
+    local container = create("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Parent = parent })
+    local header = create("Frame", { Size = UDim2.new(1, 0, 0, 32), BackgroundTransparency = 1, Parent = container })
+    create("TextLabel", {
+        Size = UDim2.new(1, -60, 1, 0), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = label, Parent = header,
+    })
+    local swatch = create("TextButton", {
+        Parent = header, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.fromOffset(44, 18), BackgroundColor3 = get(), BorderSizePixel = 0,
+        Text = "", AutoButtonColor = false,
+    })
+    addCorner(swatch, 4)
+    addStroke(swatch, STROKE, 1)
+    local body = create("Frame", {
+        Size = UDim2.new(1, 0, 0, 102), Position = UDim2.new(0, 0, 0, 34),
+        BackgroundTransparency = 1, Visible = false, Parent = container,
+    })
+    create("UIListLayout", { Parent = body, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 0) })
+    local function setc(c)
+        set(c)
+        swatch.BackgroundColor3 = c
+    end
+    local function chan(which)
+        return function(v)
+            local c = get()
+            local r, g, b = c.R, c.G, c.B
+            if which == "R" then r = v / 255
+            elseif which == "G" then g = v / 255
+            else b = v / 255 end
+            setc(Color3.new(r, g, b))
+        end
+    end
+    makeSlider(body, "R", 0, 255, function() return math.floor(get().R * 255 + 0.5) end, chan("R"), 0, 34)
+    makeSlider(body, "G", 0, 255, function() return math.floor(get().G * 255 + 0.5) end, chan("G"), 0, 34)
+    makeSlider(body, "B", 0, 255, function() return math.floor(get().B * 255 + 0.5) end, chan("B"), 0, 34)
+    local open = false
+    swatch.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            open = not open
+            body.Visible = open
+            container.Size = open and UDim2.new(1, 0, 0, 138) or UDim2.new(1, 0, 0, 32)
+        end
+    end)
+    return container
+end
+
+local function makeKeybind(parent, label, get, set)
+    local row = create("Frame", { Size = UDim2.new(1, 0, 0, 30), BackgroundTransparency = 1, Parent = parent })
+    create("TextLabel", {
+        Size = UDim2.new(1, -100, 1, 0), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = TEXT,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = label, Parent = row,
+    })
+    local btn = create("TextButton", {
+        Parent = row, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, 0, 0.5, 0),
+        Size = UDim2.fromOffset(96, 22), BackgroundColor3 = PANEL2, BorderSizePixel = 0,
+        Text = keyName(get()), TextColor3 = TEXT, Font = Enum.Font.GothamMedium,
+        TextSize = 12, AutoButtonColor = false,
+    })
+    addCorner(btn, 5)
+    addStroke(btn, STROKE, 1)
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            btn.Text = "..."
+            captureTime = os.clock()
+            keybindCapture = function(k)
+                set(k)
+                btn.Text = keyName(get())
+            end
+        end
+    end)
+    return row
+end
+
+local function makeButton(parent, label, callback, accent)
+    local btn = create("TextButton", {
+        Parent = parent, Size = UDim2.new(1, 0, 0, 32), BackgroundColor3 = accent and ACCENT or PANEL2,
+        BorderSizePixel = 0, Text = label, TextColor3 = accent and Color3.new(1, 1, 1) or TEXT,
+        Font = Enum.Font.GothamMedium, TextSize = 13, AutoButtonColor = false,
+    })
+    addCorner(btn, 6)
+    addStroke(btn, accent and ACCENT or STROKE, 1)
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            callback()
+        end
+    end)
+    return btn
+end
+
+local function toggleMenu()
+    if not menuFrame then return end
+    menuFrame.Visible = not menuFrame.Visible
+end
+
+local TAB_NAMES = { "Visuals", "Aimbot", "Silent", "World", "Config" }
+
+local function makeTabButton(parent, name, index, onSelect)
+    local btn = create("TextButton", {
+        Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = PANEL, BorderSizePixel = 0,
+        Text = "", AutoButtonColor = false, Parent = parent,
+    })
+    local ind = create("Frame", {
+        Size = UDim2.fromOffset(3, 0), Position = UDim2.new(0, 0, 0.5, 0), AnchorPoint = Vector2.new(0, 0.5),
+        BackgroundColor3 = ACCENT, BorderSizePixel = 0, Parent = btn,
+    })
+    local lbl = create("TextLabel", {
+        Size = UDim2.new(1, -16, 1, 0), Position = UDim2.new(0, 16, 0, 0), BackgroundTransparency = 1,
+        Font = Enum.Font.GothamMedium, TextSize = 13, TextColor3 = SUBTEXT,
+        TextXAlignment = Enum.TextXAlignment.Left, Text = name, Parent = btn,
+    })
+    btn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            onSelect(index)
+        end
+    end)
+    return { btn = btn, ind = ind, lbl = lbl }
+end
+
+local function buildUI()
+    for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
+    uiConns = {}
+    if menuGui then pcall(function() menuGui:Destroy() end) end
+    if hudGui then pcall(function() hudGui:Destroy() end) end
+
+    menuGui = makeGui("UR_Aero_Menu")
+    hudGui = makeGui("UR_Aero_Hud")
+    menuGui.Enabled = true
+
+    local vp = workspace.CurrentCamera.ViewportSize
+    local uiScale = math.clamp(vp.X / 700, 1, 2.4)
+    local W = math.clamp((vp.X / uiScale) - 24, 320, 560)
+    local H = math.clamp((vp.Y / uiScale) - 60, 360, 470)
+    local SIDEBAR = 110
+    local startX = math.max((vp.X - W * uiScale) * 0.5, 0)
+    local startY = math.max((vp.Y - H * uiScale) * 0.5, 0)
+
+    local menu = create("Frame", {
+        Parent = menuGui, Position = UDim2.fromOffset(startX, startY),
+        Size = UDim2.fromOffset(W, H), BackgroundColor3 = BG, BorderSizePixel = 0,
+        ClipsDescendants = true,
+    })
+    addCorner(menu, 8)
+    addStroke(menu, Color3.fromRGB(54, 60, 72), 1)
+    create("UIScale", { Parent = menu, Scale = uiScale })
+    menu.Visible = true
+    menuFrame = menu
+
+    local titlebar = create("Frame", {
+        Parent = menu, Size = UDim2.new(1, 0, 0, 36), BackgroundColor3 = PANEL, BorderSizePixel = 0,
+    })
+    addCorner(titlebar, 8)
+    create("Frame", {
+        Parent = titlebar, Size = UDim2.new(1, 0, 0, 8), Position = UDim2.new(0, 0, 0, 28),
+        BackgroundColor3 = PANEL, BorderSizePixel = 0,
+    })
+    create("Frame", {
+        Parent = titlebar, Size = UDim2.new(1, 0, 0, 1), Position = UDim2.new(0, 0, 1, -1),
+        BackgroundColor3 = ACCENT, BorderSizePixel = 0,
+    })
+    local titleLabel = create("TextLabel", {
+        Parent = titlebar, Size = UDim2.new(1, -90, 1, 0), Position = UDim2.new(0, 12, 0, 0),
+        BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 13,
+        TextColor3 = TEXT, TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "URBAN RELOAD  |  AERO",
+    })
+    local minimize = create("TextButton", {
+        Parent = titlebar, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -36, 0.5, 0),
+        Size = UDim2.fromOffset(22, 22), BackgroundColor3 = PANEL2, BorderSizePixel = 0,
+        Text = "-", TextColor3 = SUBTEXT, Font = Enum.Font.GothamBold, TextSize = 14, AutoButtonColor = false,
+    })
+    addCorner(minimize, 4)
+    local close = create("TextButton", {
+        Parent = titlebar, AnchorPoint = Vector2.new(1, 0.5), Position = UDim2.new(1, -10, 0.5, 0),
+        Size = UDim2.fromOffset(22, 22), BackgroundColor3 = PANEL2, BorderSizePixel = 0,
+        Text = "x", TextColor3 = SUBTEXT, Font = Enum.Font.GothamBold, TextSize = 13, AutoButtonColor = false,
+    })
+    addCorner(close, 4)
+    close.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            menu.Visible = false
+        end
+    end)
+    local minimized = false
+    minimize.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            minimized = not minimized
+            menu.Size = minimized and UDim2.fromOffset(W, 36) or UDim2.fromOffset(W, H)
+        end
+    end)
+
+    local sidebar = create("Frame", {
+        Parent = menu, Size = UDim2.new(0, SIDEBAR, 1, -36), Position = UDim2.new(0, 0, 0, 36),
+        BackgroundColor3 = PANEL, BorderSizePixel = 0,
+    })
+    create("UIListLayout", { Parent = sidebar, SortOrder = Enum.SortOrder.LayoutOrder })
+    create("UIPadding", { Parent = sidebar, PaddingTop = UDim.new(0, 6) })
+
+    local contentHolder = create("Frame", {
+        Parent = menu, Size = UDim2.new(1, -SIDEBAR, 1, -36), Position = UDim2.new(0, SIDEBAR, 0, 36),
+        BackgroundColor3 = BG, BorderSizePixel = 0,
+    })
+
+    local tabs = {}
+    local frames = {}
+    for i, name in ipairs(TAB_NAMES) do
+        local sf = create("ScrollingFrame", {
+            Parent = contentHolder, Size = UDim2.new(1, 0, 1, 0), BackgroundTransparency = 1,
+            BorderSizePixel = 0, ScrollBarThickness = 2, ScrollBarImageColor3 = PANEL3,
+            CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+            ScrollingDirection = Enum.ScrollingDirection.Y, Visible = (i == 1),
+        })
+        create("UIListLayout", { Parent = sf, SortOrder = Enum.SortOrder.LayoutOrder, Padding = UDim.new(0, 4) })
+        create("UIPadding", {
+            Parent = sf, PaddingLeft = UDim.new(0, 10), PaddingRight = UDim.new(0, 10),
+            PaddingTop = UDim.new(0, 8), PaddingBottom = UDim.new(0, 12),
+        })
+        frames[i] = sf
+        tabs[i] = makeTabButton(sidebar, name, i, function(idx)
+            for j, f in ipairs(frames) do f.Visible = (j == idx) end
+            for j, t in ipairs(tabs) do
+                t.ind.Size = UDim2.fromOffset(3, j == idx and 18 or 0)
+                t.lbl.TextColor3 = j == idx and TEXT or SUBTEXT
+                t.btn.BackgroundColor3 = j == idx and PANEL2 or PANEL
+            end
+        end)
+    end
+    tabs[1].ind.Size = UDim2.fromOffset(3, 18)
+    tabs[1].lbl.TextColor3 = TEXT
+    tabs[1].btn.BackgroundColor3 = PANEL2
+
+    local function drag(title)
+        local dragging, dragStart, startPos
+        track(title.InputBegan:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = true
+                dragStart = input.Position
+                startPos = menu.Position
+            end
+        end))
+        track(UIS.InputChanged:Connect(function(input)
+            if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+                local delta = input.Position - dragStart
+                menu.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X / uiScale,
+                    startPos.Y.Scale, startPos.Y.Offset + delta.Y / uiScale)
+            end
+        end))
+        track(UIS.InputEnded:Connect(function(input)
+            if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+                dragging = false
+            end
+        end))
+    end
+    drag(titlebar)
+    drag(titleLabel)
+
+    local V = frames[1]
+    makeSection(V, "General")
+    makeToggle(V, "Master ESP", function() return Config.Visuals.enabled end, function(v) Config.Visuals.enabled = v end)
+    makeToggle(V, "Team Check", function() return Config.Visuals.teamCheck end, function(v) Config.Visuals.teamCheck = v end)
+    makeSlider(V, "Max Distance", 50, 3000, function() return Config.Visuals.maxDistance end, function(v) Config.Visuals.maxDistance = v end, 0)
+    makeSlider(V, "Text Size", 9, 24, function() return Config.Visuals.textSize end, function(v) Config.Visuals.textSize = v end, 0)
+    makeSection(V, "Box")
+    makeToggle(V, "Box", function() return Config.Visuals.box end, function(v) Config.Visuals.box = v end)
+    makeColorPicker(V, "Box Color", function() return Config.Visuals.boxColor end, function(c) Config.Visuals.boxColor = c end)
+    makeToggle(V, "Box Fill", function() return Config.Visuals.boxFill end, function(v) Config.Visuals.boxFill = v end)
+    makeColorPicker(V, "Fill Color", function() return Config.Visuals.boxFillColor end, function(c) Config.Visuals.boxFillColor = c end)
+    makeSlider(V, "Fill Transparency", 0, 100, function() return math.floor(Config.Visuals.boxFillTransparency * 100) end, function(v) Config.Visuals.boxFillTransparency = v / 100 end, 0)
+    makeSection(V, "Info")
+    makeToggle(V, "Name", function() return Config.Visuals.name end, function(v) Config.Visuals.name = v end)
+    makeColorPicker(V, "Name Color", function() return Config.Visuals.nameColor end, function(c) Config.Visuals.nameColor = c end)
+    makeToggle(V, "Distance", function() return Config.Visuals.distance end, function(v) Config.Visuals.distance = v end)
+    makeColorPicker(V, "Distance Color", function() return Config.Visuals.distanceColor end, function(c) Config.Visuals.distanceColor = c end)
+    makeToggle(V, "Health Bar", function() return Config.Visuals.health end, function(v) Config.Visuals.health = v end)
+    makeSection(V, "Tracer / Skeleton")
+    makeToggle(V, "Tracer", function() return Config.Visuals.tracer end, function(v) Config.Visuals.tracer = v end)
+    makeDropdown(V, "Tracer From", { "Bottom", "Center", "Mouse" }, function() return Config.Visuals.tracerFrom end, function(v) Config.Visuals.tracerFrom = v end)
+    makeColorPicker(V, "Tracer Color", function() return Config.Visuals.tracerColor end, function(c) Config.Visuals.tracerColor = c end)
+    makeToggle(V, "Skeleton", function() return Config.Visuals.skeleton end, function(v) Config.Visuals.skeleton = v end)
+    makeColorPicker(V, "Skeleton Color", function() return Config.Visuals.skeletonColor end, function(c) Config.Visuals.skeletonColor = c end)
+    makeSlider(V, "Bone Thickness", 1, 4, function() return Config.Visuals.skeletonThickness end, function(v) Config.Visuals.skeletonThickness = v end, 0)
+    makeSection(V, "China Hat")
+    makeToggle(V, "China Hat", function() return Config.Visuals.chinaHat end, function(v) Config.Visuals.chinaHat = v end)
+    makeColorPicker(V, "Hat Color", function() return Config.Visuals.chinaHatColor end, function(c) Config.Visuals.chinaHatColor = c end)
+    makeSlider(V, "Hat Radius", 0.4, 3, function() return Config.Visuals.chinaHatSize end, function(v) Config.Visuals.chinaHatSize = v end, 1)
+    makeSlider(V, "Hat Height", 0.4, 4, function() return Config.Visuals.chinaHatHeight end, function(v) Config.Visuals.chinaHatHeight = v end, 1)
+    makeSlider(V, "Hat Segments", 3, 16, function() return Config.Visuals.chinaHatSegments end, function(v) Config.Visuals.chinaHatSegments = v end, 0)
+    makeToggle(V, "Rainbow Hat", function() return Config.Visuals.chinaHatRainbow end, function(v) Config.Visuals.chinaHatRainbow = v end)
+    makeToggle(V, "Head Dot", function() return Config.Visuals.headDot end, function(v) Config.Visuals.headDot = v end)
+    makeColorPicker(V, "Head Dot Color", function() return Config.Visuals.headDotColor end, function(c) Config.Visuals.headDotColor = c end)
+    makeSection(V, "Chams")
+    makeToggle(V, "Chams", function() return Config.Visuals.chams end, function(v) Config.Visuals.chams = v end)
+    makeColorPicker(V, "Chams Fill", function() return Config.Visuals.chamsColor end, function(c) Config.Visuals.chamsColor = c end)
+    makeColorPicker(V, "Chams Outline", function() return Config.Visuals.chamsOutline end, function(c) Config.Visuals.chamsOutline = c end)
+    makeSlider(V, "Chams Transparency", 0, 100, function() return math.floor(Config.Visuals.chamsFillTransparency * 100) end, function(v) Config.Visuals.chamsFillTransparency = v / 100 end, 0)
+
+    local A = frames[2]
+    makeSection(A, "Aimbot")
+    makeToggle(A, "Enabled", function() return Config.Aimbot.enabled end, function(v) Config.Aimbot.enabled = v end)
+    makeToggle(A, "Always Active", function() return Config.Aimbot.always end, function(v) Config.Aimbot.always = v end)
+    makeKeybind(A, "Aim Key", function() return Config.Aimbot.key end, function(k) Config.Aimbot.key = k end)
+    makeToggle(A, "Toggle Mode", function() return Config.Aimbot.toggle end, function(v) Config.Aimbot.toggle = v end)
+    makeSection(A, "Targeting")
+    makeSlider(A, "FOV", 10, 800, function() return Config.Aimbot.fov end, function(v) Config.Aimbot.fov = v end, 0)
+    makeSlider(A, "Smoothness", 1, 40, function() return Config.Aimbot.smooth end, function(v) Config.Aimbot.smooth = v end, 0)
+    makeSlider(A, "Prediction", 0, 0.5, function() return Config.Aimbot.prediction end, function(v) Config.Aimbot.prediction = v end, 2)
+    makeDropdown(A, "Hit Part", { "Head", "UpperTorso", "LowerTorso", "Torso", "HumanoidRootPart" }, function() return Config.Aimbot.targetPart end, function(v) Config.Aimbot.targetPart = v end)
+    makeDropdown(A, "Priority", { "FOV", "Distance", "Health" }, function() return Config.Aimbot.priority end, function(v) Config.Aimbot.priority = v end)
+    makeToggle(A, "Team Check", function() return Config.Aimbot.teamCheck end, function(v) Config.Aimbot.teamCheck = v end)
+    makeToggle(A, "Wall Check", function() return Config.Aimbot.wallCheck end, function(v) Config.Aimbot.wallCheck = v end)
+    makeSection(A, "FOV Visual")
+    makeToggle(A, "Show FOV Circle", function() return Config.Aimbot.showFov end, function(v) Config.Aimbot.showFov = v end)
+    makeColorPicker(A, "FOV Color", function() return Config.Aimbot.fovColor end, function(c) Config.Aimbot.fovColor = c end)
+
+    local S = frames[3]
+    makeSection(S, "Silent Aim")
+    makeToggle(S, "Enabled", function() return Config.Silent.enabled end, function(v) Config.Silent.enabled = v end)
+    makeToggle(S, "Remote Aim", function() return Config.Silent.remoteAim end, function(v) Config.Silent.remoteAim = v end)
+    makeSection(S, "Targeting")
+    makeSlider(S, "FOV", 10, 800, function() return Config.Silent.fov end, function(v) Config.Silent.fov = v end, 0)
+    makeSlider(S, "Prediction", 0, 0.5, function() return Config.Silent.prediction end, function(v) Config.Silent.prediction = v end, 2)
+    makeSlider(S, "Hit Chance", 1, 100, function() return Config.Silent.hitChance end, function(v) Config.Silent.hitChance = v end, 0)
+    makeDropdown(S, "Hit Part", { "Head", "UpperTorso", "LowerTorso", "Torso", "HumanoidRootPart" }, function() return Config.Silent.targetPart end, function(v) Config.Silent.targetPart = v end)
+    makeDropdown(S, "Priority", { "FOV", "Distance", "Health" }, function() return Config.Silent.priority end, function(v) Config.Silent.priority = v end)
+    makeToggle(S, "Team Check", function() return Config.Silent.teamCheck end, function(v) Config.Silent.teamCheck = v end)
+    makeToggle(S, "Wall Check", function() return Config.Silent.wallCheck end, function(v) Config.Silent.wallCheck = v end)
+    makeSection(S, "FOV Visual")
+    makeToggle(S, "Show FOV Circle", function() return Config.Silent.showFov end, function(v) Config.Silent.showFov = v end)
+    makeColorPicker(S, "FOV Color", function() return Config.Silent.fovColor end, function(c) Config.Silent.fovColor = c end)
+
+    local Wd = frames[4]
+    makeSection(Wd, "Custom Fog")
+    makeToggle(Wd, "Custom Fog", function() return Config.World.fog end, function(v) Config.World.fog = v end)
+    makeColorPicker(Wd, "Fog Color", function() return Config.World.fogColor end, function(c) Config.World.fogColor = c end)
+    makeSlider(Wd, "Fog Start", 0, 2000, function() return Config.World.fogStart end, function(v) Config.World.fogStart = v end, 0)
+    makeSlider(Wd, "Fog End", 1, 5000, function() return Config.World.fogEnd end, function(v) Config.World.fogEnd = v end, 0)
+    makeSection(Wd, "Sky / Light")
+    makeToggle(Wd, "Black Sky", function() return Config.World.blackSky end, function(v) Config.World.blackSky = v end)
+    makeToggle(Wd, "Fullbright", function() return Config.World.fullbright end, function(v) Config.World.fullbright = v end)
+    makeSection(Wd, "Performance")
+    makeToggle(Wd, "Potato Mode", function() return Config.World.potato end, function(v) Config.World.potato = v end)
+
+    local C = frames[5]
+    makeSection(C, "Menu")
+    makeKeybind(C, "Menu Key", function() return Config.Settings.menuKey end, function(k) Config.Settings.menuKey = k end)
+    makeSection(C, "Config")
+    local saveBtn = makeButton(C, "Save Config", function()
+        local ok = saveConfig()
+        saveBtn.Text = ok and "Saved" or "Failed"
+        task.delay(1.2, function()
+            if saveBtn and saveBtn.Parent then saveBtn.Text = "Save Config" end
+        end)
+    end, true)
+    makeButton(C, "Load Config", function()
+        loadConfig()
+        task.defer(buildUI)
+    end)
+    makeButton(C, "Reset To Defaults", function()
+        Config = deepCopy(Defaults)
+        task.defer(buildUI)
+    end)
+    makeSection(C, "Session")
+    makeButton(C, "Unload", function()
+        if _G.UR_Aero and _G.UR_Aero.unload then _G.UR_Aero.unload() end
+    end)
+
+    local hudSize = math.floor(46 * uiScale)
+    local hudMargin = math.floor(16 * uiScale)
+    local hudBtn = create("TextButton", {
+        Parent = hudGui, AnchorPoint = Vector2.new(1, 1), Position = UDim2.new(1, -hudMargin, 1, -hudMargin),
+        Size = UDim2.fromOffset(hudSize, hudSize), BackgroundColor3 = PANEL, BorderSizePixel = 0,
+        Text = "A", TextColor3 = TEXT, Font = Enum.Font.GothamBold,
+        TextSize = math.floor(18 * uiScale), AutoButtonColor = false,
+    })
+    addCorner(hudBtn, math.floor(hudSize / 2))
+    addStroke(hudBtn, ACCENT, 1)
+    local function syncHud()
+        hudBtn.Visible = not menu.Visible
+    end
+    syncHud()
+    track(hudBtn.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            menu.Visible = not menu.Visible
+        end
+    end))
+    menu:GetPropertyChangedSignal("Visible"):Connect(function()
+        menuVisible = menu.Visible
+        syncHud()
+    end)
+end
+
+buildUI()
+
+local function unload()
+    for plr, e in pairs(esps) do
+        destroyESP(e)
+    end
+    esps = {}
+    if renderConn then renderConn:Disconnect() end
+    if cameraConn then cameraConn:Disconnect() end
+    for _, c in ipairs(uiConns) do pcall(function() c:Disconnect() end) end
+    uiConns = {}
+    if menuGui then pcall(function() menuGui:Destroy() end) end
+    if hudGui then pcall(function() hudGui:Destroy() end) end
+    menuGui, hudGui = nil, nil
+    if aimCircle then pcall(function() aimCircle:Remove() end) end
+    if silentCircle then pcall(function() silentCircle:Remove() end) end
+    if oldNamecall then pcall(function() hookmetamethod(game, "__namecall", oldNamecall) end) end
+    pcall(restoreLighting)
+    _G.UR_Aero = nil
+end
+
+_G.UR_Aero = { unload = unload, config = Config }
+
+Players.PlayerRemoving:Connect(function(plr)
+    local e = esps[plr]
+    if e then
+        destroyESP(e)
+        esps[plr] = nil
+    end
+end)
+
+cameraConn = workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+    Camera = workspace.CurrentCamera
+end)
+
+renderConn = RunService.RenderStepped:Connect(function(dt)
+    updateWorld()
+    updateESP()
+    updateSilent()
+    updateAimbot(dt)
+    updateFovCircles()
+end)
+
+UIS.InputBegan:Connect(function(input, processed)
+    held[input.KeyCode] = true
+    held[input.UserInputType] = true
+    if keybindCapture and (os.clock() - captureTime) > 0.2 then
+        local k
+        if input.KeyCode == Enum.KeyCode.Backspace then
+            k = nil
+        elseif input.KeyCode ~= Enum.KeyCode.Unknown then
+            k = input.KeyCode
+        elseif input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.MouseButton2 then
+            k = input.UserInputType
+        end
+        if k ~= nil or input.KeyCode == Enum.KeyCode.Backspace then
+            keybindCapture(k)
+            keybindCapture = nil
+            return
+        end
+    end
+    if processed then return end
+    if Config.Settings.menuKey and input.KeyCode == Config.Settings.menuKey then
+        toggleMenu()
+    end
+    local A = Config.Aimbot
+    if A.enabled and A.toggle and A.key ~= nil and matchesInput(input, A.key) then
+        aimToggled = not aimToggled
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    held[input.KeyCode] = false
+    held[input.UserInputType] = false
+end)
+
+UIS.InputChanged:Connect(function(input)
+    if activeSlider and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+        activeSlider(input.Position.X)
+    end
+end)
+
+UIS.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        activeSlider = nil
+    end
+end)
